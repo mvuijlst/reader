@@ -17,6 +17,15 @@ append every fix to the running list at the bottom.
   token the browser never sees. Set `LINKS_URL` and `LINKS_API_TOKEN` in
   `.env` (see the README); without them nothing changes. (`d5983d7`,
   `a7fbe01`)
+- Save to Links: removing a tag in the dialog now removes it on Links too
+  (Reader tells Links to replace the tags instead of merging them). Saving
+  waits up to 60 seconds for Links; if it still times out, the message says
+  it may have been saved, and opening the post again checks. A post filled
+  in from a link already on Links is labelled "As saved on Links", with any
+  extra suggested tags still one click away. Tag suggestions load faster,
+  and work with older Links versions too. (`c04c5a9`)
+- `READER_DB_PATH` sets where the database file lives; unset, it stays
+  `db.sqlite3` in the project folder (see the README). (`8ffdb2c`)
 
 ## 2026-11-27
 
