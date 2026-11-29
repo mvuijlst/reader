@@ -4,6 +4,20 @@ Newest first. Each entry lists what was added or changed, and under
 **Fixed** the issues that were resolved. Add new entries at the top, and
 append every fix to the running list at the bottom.
 
+## 2026-11-29
+
+### Added
+- Save to Links: send a post to Links, your bookmark site, with `b` or
+  "Save to Links" under the post, in every view (in card and magazine
+  view, from the reading panel). Links suggests a summary and tags; you
+  can edit both before saving. Tags that already exist on Links look
+  different from new ones, and typing a tag autocompletes from Links.
+  Saved posts show "In Links", and opening one again shows it as it is
+  on Links, to edit. Reader talks to Links from the server, with an API
+  token the browser never sees. Set `LINKS_URL` and `LINKS_API_TOKEN` in
+  `.env` (see the README); without them nothing changes. (`d5983d7`,
+  `a7fbe01`)
+
 ## 2026-11-27
 
 ### Added
