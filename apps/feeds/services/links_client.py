@@ -21,15 +21,19 @@ log = logging.getLogger(__name__)
 CONNECT_TIMEOUT = 5
 READ_TIMEOUT = 15
 SUGGEST_READ_TIMEOUT = 45  # Links may ask a language model for the summary
+SAVE_READ_TIMEOUT = 60  # a new link can be slow to save on Links
 TEXT_LIMIT = 20_000  # characters of article text sent along with a suggest request
 
 
 class LinksError(Exception):
-    def __init__(self, message, kind="server", status=None):
+    def __init__(self, message, kind="server", status=None, timed_out=False):
         super().__init__(message)
         self.message = message
         self.kind = kind
         self.status = status
+        # Links got the request but didn't answer in time: what we asked for may
+        # still have happened there.
+        self.timed_out = timed_out
 
 
 def is_configured():
@@ -48,7 +52,7 @@ def _error_message(response):
     return ""
 
 
-def _request(method, path, *, json=None, params=None, read_timeout=READ_TIMEOUT):
+def _request(method, path, *, json=None, params=None, read_timeout=READ_TIMEOUT, allow_list=False):
     if not is_configured():
         raise LinksError("Links isn't configured.", kind="unreachable")
     url = settings.LINKS_URL + path
@@ -68,8 +72,10 @@ def _request(method, path, *, json=None, params=None, read_timeout=READ_TIMEOUT)
             # path); following it could also carry the token somewhere else.
             allow_redirects=False,
         )
-    except requests.Timeout:
+    except requests.ConnectTimeout:
         raise LinksError("Links took too long to answer. Try again in a moment.", kind="unreachable")
+    except requests.ReadTimeout:
+        raise LinksError("Links took too long to answer. Try again in a moment.", kind="unreachable", timed_out=True)
     except requests.RequestException as e:
         log.warning("Links %s %s failed: %s", method, path, type(e).__name__)
         raise LinksError("Couldn't reach Links. Is it up, and is LINKS_URL right?", kind="unreachable")
@@ -97,7 +103,7 @@ def _request(method, path, *, json=None, params=None, read_timeout=READ_TIMEOUT)
         data = response.json()
     except ValueError:
         raise LinksError("Links sent an answer Reader doesn't understand.", kind="server", status=status)
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) and not (allow_list and isinstance(data, list)):
         raise LinksError("Links sent an answer Reader doesn't understand.", kind="server", status=status)
     return status, data
 
@@ -188,10 +194,23 @@ def get_link(link_id):
 
 def save_link(url, title, description, tags):
     """POST /api/links/ (upsert by URL). Returns (created, link)."""
-    status, data = _request(
-        "POST", "/api/links/",
-        json={"url": url, "title": title, "description": description, "tags": list(tags)},
-    )
+    # Reader's dialog always shows the link's whole tag list (an existing link's tags
+    # come prefilled), so what's in it replaces what Links has: removing a tag in the
+    # dialog has to remove it there. Links merges tags unless told to replace.
+    try:
+        status, data = _request(
+            "POST", "/api/links/",
+            json={"url": url, "title": title, "description": description, "tags": list(tags), "replace_tags": True},
+            read_timeout=SAVE_READ_TIMEOUT,
+        )
+    except LinksError as e:
+        if e.timed_out:
+            raise LinksError(
+                "Links didn't answer in time, so it may still have been saved. "
+                "Close this and open it again to check.",
+                kind="unreachable", timed_out=True,
+            )
+        raise
     link = _link(data.get("link")) or _link(data)
     if not link:
         raise LinksError("Links saved it but didn't say under which id.", kind="server", status=status)
@@ -200,10 +219,22 @@ def save_link(url, title, description, tags):
 
 
 def search_tags(query, limit=10):
-    """GET /api/tags/?q=: tag names for autocomplete, most used first."""
-    _, data = _request("GET", "/api/tags/", params={"q": query, "page_size": limit})
+    """GET /api/tags/?q=: tag names for autocomplete, most used first.
+
+    Asks for the compact shape; reads that and the older one (an object with a
+    "tags" list of full tag objects) alike, as older Links deploys ignore compact.
+    """
+    _, data = _request(
+        "GET", "/api/tags/",
+        params={"q": query, "page_size": limit, "compact": 1}, allow_list=True,
+    )
+    if isinstance(data, dict):
+        data = data.get("tags") if isinstance(data.get("tags"), list) else data.get("results")
     tags = []
-    for tag in data.get("tags") or []:
-        if isinstance(tag, dict) and isinstance(tag.get("name"), str) and tag["name"].strip():
-            tags.append({"name": tag["name"].strip(), "count": tag.get("count") or 0})
+    for tag in data if isinstance(data, list) else []:
+        name = tag.get("name") if isinstance(tag, dict) else tag
+        if not isinstance(name, str) or not name.strip():
+            continue
+        count = tag.get("count") if isinstance(tag, dict) else 0
+        tags.append({"name": name.strip(), "count": count if isinstance(count, int) and not isinstance(count, bool) else 0})
     return tags[:limit]

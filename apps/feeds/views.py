@@ -321,6 +321,13 @@ def _links_dialog(item, link=None, suggestion=None):
         others = [t for t in suggested if t["name"].lower() not in have]
     else:
         tags, others = suggested, []
+    # What's on screen is the link as saved on Links when it supplied the tags or the
+    # summary (any extra suggested tags are offered as one-click additions); a link
+    # with neither is filled in from the suggestion, so say that.
+    if link and (link["tags"] or link["description"]):
+        source = "links"
+    else:
+        source = suggestion.get("source") or ("links" if link else "")
     return {
         "url": (link and link["url"]) or suggestion.get("url") or item.url,
         "title": (link and link["title"]) or suggestion.get("title") or item.title,
@@ -328,7 +335,7 @@ def _links_dialog(item, link=None, suggestion=None):
         "tags": tags,
         "suggested_tags": others,
         "existing": {"id": link["id"], "created_at": link["created_at"]} if link else None,
-        "source": suggestion.get("source") or ("links" if link else ""),
+        "source": source,
         "saved_at": item.links_saved_at.isoformat() if item.links_saved_at else None,
     }
 

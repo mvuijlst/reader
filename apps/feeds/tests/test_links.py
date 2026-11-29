@@ -142,6 +142,8 @@ class LinksViewTests(LinksTestCase):
         self.assertEqual(data["title"], "Saved title")
         self.assertEqual(data["summary"], "Saved description.")
         self.assertEqual(data["tags"], [{"name": "python", "existing": True}])
+        # The dialog is the link as saved on Links; the model's extra tags stay one click away.
+        self.assertEqual(data["source"], "links")
         self.assertEqual(data["suggested_tags"], [{"name": "new-topic", "existing": False}])
         self.item.refresh_from_db()
         self.assertEqual(self.item.links_id, 42)
@@ -232,10 +234,58 @@ class LinksViewTests(LinksTestCase):
             "title": "Saved title",
             "description": "Saved description.",
             "tags": ["python", "new-topic", "spaced out"],
+            "replace_tags": True,
         })
+        self.assertEqual(request.call_args.kwargs["timeout"], (links_client.CONNECT_TIMEOUT, 60))
         self.item.refresh_from_db()
         self.assertEqual(self.item.links_id, 42)
         self.assertIsNotNone(self.item.links_saved_at)
+
+    def test_save_replaces_tags_so_removing_one_sticks(self):
+        # The dialog shows every tag the link has; Links merges unless told to replace.
+        with links_answers(answer(200, {"created": False, "link": LINK})) as request:
+            self.client.post(self.save_url, {"title": "t"})  # all tags removed
+        sent = request.call_args.kwargs["json"]
+        self.assertEqual(sent["tags"], [])
+        self.assertIs(sent["replace_tags"], True)
+
+    def test_save_timeout_says_it_may_have_been_saved(self):
+        with links_answers(requests.ReadTimeout("slow")):
+            response = self.client.post(self.save_url, {"title": "t"})
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("may still have been saved", response.json()["error"])
+        self.assertIn("open it again", response.json()["error"])
+        self.item.refresh_from_db()
+        self.assertIsNone(self.item.links_id)
+
+    def test_save_connect_timeout_is_just_unreachable(self):
+        with links_answers(requests.ConnectTimeout("no route")):
+            response = self.client.post(self.save_url, {"title": "t"})
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("may still have been saved", response.json()["error"])
+
+    def test_after_a_save_timeout_reopening_finds_the_link_and_saving_records_it(self):
+        with links_answers(requests.ReadTimeout("slow")):
+            self.client.post(self.save_url, {"title": "t"})
+        # It did get saved on Links. Reopening: no links_id, so suggest runs and reveals it.
+        with links_answers(answer(200, {**SUGGESTION, "existing_link": LINK})):
+            data = self.client.post(self.suggest_url).json()
+        self.assertEqual(data["existing"]["id"], 42)
+        self.assertEqual(data["source"], "links")
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.links_id, 42)
+        self.assertIsNone(self.item.links_saved_at)
+        # Saving from that dialog records both.
+        with links_answers(answer(200, {"created": False, "link": LINK})):
+            self.client.post(self.save_url, {"title": "t", "tags": ["python"]})
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.links_id, 42)
+        self.assertIsNotNone(self.item.links_saved_at)
+
+    def test_suggest_timeout_stays_within_45_seconds(self):
+        with links_answers(answer(200, SUGGESTION)) as request:
+            self.client.post(self.suggest_url)
+        self.assertLessEqual(request.call_args.kwargs["timeout"][1], 45)
 
     def test_save_updates_existing(self):
         with links_answers(answer(200, {"created": False, "link": LINK, **LINK})):
@@ -273,6 +323,31 @@ class LinksViewTests(LinksTestCase):
         self.assertEqual(kwargs["params"]["q"], "py")
         self.assertEqual(kwargs["headers"]["Authorization"], "Bearer secret-token-123")
 
+    def test_tag_autocomplete_asks_for_compact_and_reads_it(self):
+        compact = {"tags": [{"id": 1, "name": "python", "count": 12}]}
+        with links_answers(answer(200, compact)) as request:
+            response = self.client.get(self.tags_url, {"q": "py"})
+        self.assertEqual(response.json(), {"tags": [{"name": "python", "count": 12}]})
+        self.assertEqual(request.call_args.kwargs["params"], {"q": "py", "page_size": 10, "compact": 1})
+
+    def test_tag_autocomplete_reads_other_shapes(self):
+        shapes = (
+            [{"id": 1, "name": "python", "count": 12}],        # a bare list
+            {"results": [{"id": 1, "name": "python", "count": 12}]},
+            {"tags": [{"id": 1, "name": "python", "count": 12, "category_counts": {"x": 1}}]},  # older Links
+        )
+        for shape in shapes:
+            with self.subTest(shape=shape), links_answers(answer(200, shape)):
+                self.assertEqual(self.client.get(self.tags_url, {"q": "py"}).json(), {"tags": [{"name": "python", "count": 12}]})
+
+    def test_tag_autocomplete_tolerates_junk(self):
+        junk = {"tags": ["plain", {"name": ""}, {"id": 3}, 7, {"name": "ok", "count": "many"}]}
+        with links_answers(answer(200, junk)):
+            tags = self.client.get(self.tags_url, {"q": "p"}).json()["tags"]
+        self.assertEqual(tags, [{"name": "plain", "count": 0}, {"name": "ok", "count": 0}])
+        with links_answers(answer(200, {"tags": None})):
+            self.assertEqual(self.client.get(self.tags_url, {"q": "p"}).json(), {"tags": []})
+
     def test_tag_autocomplete_empty_query(self):
         with links_answers() as request:
             self.assertEqual(self.client.get(self.tags_url, {"q": " "}).json(), {"tags": []})
@@ -282,6 +357,18 @@ class LinksViewTests(LinksTestCase):
         with links_answers(requests.ConnectionError()):
             response = self.client.get(self.tags_url, {"q": "py"})
         self.assertEqual(response.status_code, 503)
+
+
+class DatabasePathTests(SimpleTestCase):
+    def test_default_and_override(self):
+        import importlib
+        import os
+        from reader import settings as s
+
+        with mock.patch.dict(os.environ, {"READER_DB_PATH": "/data/r.sqlite3"}):
+            self.assertEqual(str(importlib.reload(s).DATABASES["default"]["NAME"]), "/data/r.sqlite3")
+        with mock.patch.dict(os.environ, {"READER_DB_PATH": ""}):
+            self.assertEqual(importlib.reload(s).DATABASES["default"]["NAME"], s.BASE_DIR / "db.sqlite3")
 
 
 class PlainTextTests(SimpleTestCase):
