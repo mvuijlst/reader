@@ -168,6 +168,7 @@ Settings come from environment variables, read from `.env` (see `.env.example`).
 | `DJANGO_DEBUG` | `false` | |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1` | comma-separated |
 | `TIME_ZONE` | `Europe/Brussels` | for displayed dates |
+| `READER_DB_PATH` | `db.sqlite3` in the project folder | where the SQLite database lives |
 | `READER_FETCH_INTERVAL_MINUTES` | `30` | how often a healthy feed is polled |
 | `READER_FETCH_WORKERS` | `8` | parallel downloads per run |
 | `READER_AUTO_READ_DAYS` | `30` | auto-mark old unread items read (`0` = never) |

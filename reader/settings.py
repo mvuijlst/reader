@@ -127,7 +127,7 @@ WSGI_APPLICATION = "reader.wsgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+        "NAME": Path(os.environ.get("READER_DB_PATH", "").strip() or BASE_DIR / "db.sqlite3"),
         "OPTIONS": {
             "init_command": (
                 "PRAGMA journal_mode=WAL;"
