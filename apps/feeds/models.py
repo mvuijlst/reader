@@ -132,6 +132,10 @@ class Item(models.Model):
     is_starred = models.BooleanField(default=False)
     starred_at = models.DateTimeField(null=True, blank=True)
 
+    # Save to Links: the link's id there, once saved (or found there already).
+    links_id = models.PositiveIntegerField(null=True, blank=True, help_text="This item's link on Links.")
+    links_saved_at = models.DateTimeField(null=True, blank=True, help_text="Last saved to Links from Reader.")
+
     class Meta:
         ordering = ["-published", "-id"]
         constraints = [

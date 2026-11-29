@@ -1,3 +1,4 @@
+import functools
 import logging
 import threading
 from collections import defaultdict
@@ -18,7 +19,7 @@ from django.views.decorators.cache import cache_control
 from django.views.decorators.http import require_GET, require_POST
 
 from .models import Feed, Folder, Item, Preferences
-from .services import discovery, fetcher, magazine, opml
+from .services import discovery, fetcher, links_client, magazine, opml
 
 log = logging.getLogger(__name__)
 
@@ -283,6 +284,118 @@ def set_prefs(request):
     if is_htmx(request) or request.headers.get("X-Requested-With") == "fetch":
         return HttpResponse(status=204)
     return redirect(safe_next(request, "feeds:manage"))
+
+
+# --- save to Links (JSON) ------------------------------------------------------
+# reader.js's Save to Links dialog talks to these; they talk to Links with the API
+# token (services/links_client.py). With Links not configured they don't exist.
+
+LINKS_ERROR_STATUS = {"unreachable": 503, "auth": 502, "server": 502, "rejected": 422}
+
+
+def links_view(view):
+    """Signed in (checked first, like every view), and Links configured, else 404."""
+
+    @login_required
+    @functools.wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if not links_client.is_configured():
+            raise Http404
+        return view(request, *args, **kwargs)
+
+    return wrapper
+
+
+def _links_error(error):
+    return JsonResponse({"error": error.message, "kind": error.kind}, status=LINKS_ERROR_STATUS.get(error.kind, 502))
+
+
+def _links_dialog(item, link=None, suggestion=None):
+    """What the dialog starts from: the link as it is on Links, if it's there,
+    filled in from the suggestion where it's empty."""
+    suggestion = suggestion or {}
+    suggested = suggestion.get("tags", [])
+    if link and link["tags"]:
+        tags = [{"name": name, "existing": True} for name in link["tags"]]
+        have = {name.lower() for name in link["tags"]}
+        others = [t for t in suggested if t["name"].lower() not in have]
+    else:
+        tags, others = suggested, []
+    return {
+        "url": (link and link["url"]) or suggestion.get("url") or item.url,
+        "title": (link and link["title"]) or suggestion.get("title") or item.title,
+        "summary": (link and link["description"]) or suggestion.get("summary", ""),
+        "tags": tags,
+        "suggested_tags": others,
+        "existing": {"id": link["id"], "created_at": link["created_at"]} if link else None,
+        "source": suggestion.get("source") or ("links" if link else ""),
+        "saved_at": item.links_saved_at.isoformat() if item.links_saved_at else None,
+    }
+
+
+@links_view
+@require_POST
+def links_suggest(request, pk):
+    """Open the dialog: the saved link when Reader knows it's on Links, otherwise
+    Links' suggested summary and tags (and the link, if it turns out to be there)."""
+    item = get_object_or_404(Item.objects.only("url", "title", "content", "links_id", "links_saved_at"), pk=pk)
+    if not item.url:
+        return JsonResponse({"error": "This item has no address to save."}, status=400)
+    try:
+        if item.links_id:
+            link = links_client.get_link(item.links_id)
+            if link:
+                return JsonResponse(_links_dialog(item, link=link))
+            # Deleted on Links since: forget it, and start over.
+            Item.objects.filter(pk=pk).update(links_id=None, links_saved_at=None)
+            item.links_id = item.links_saved_at = None
+        suggestion = links_client.suggest(item.url, item.title, links_client.plain_text(item.content))
+    except links_client.LinksError as e:
+        return _links_error(e)
+    link = suggestion["existing_link"]
+    if link and item.links_id != link["id"]:
+        Item.objects.filter(pk=pk).update(links_id=link["id"])
+    return JsonResponse(_links_dialog(item, link=link, suggestion=suggestion))
+
+
+@links_view
+@require_POST
+def links_save(request, pk):
+    item = get_object_or_404(Item.objects.only("url"), pk=pk)
+    url = request.POST.get("url", "").strip() or item.url
+    if not url.startswith(("https://", "http://")) or len(url) > 2000:
+        return JsonResponse({"error": "That isn't an address Links can save."}, status=400)
+    tags, seen = [], set()
+    for name in request.POST.getlist("tags"):
+        name = " ".join(name.split())[:100]
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            tags.append(name)
+    try:
+        created, link = links_client.save_link(
+            url,
+            title=request.POST.get("title", "").strip()[:500],
+            description=request.POST.get("description", "").strip(),
+            tags=tags[:30],
+        )
+    except links_client.LinksError as e:
+        return _links_error(e)
+    now = timezone.now()
+    Item.objects.filter(pk=pk).update(links_id=link["id"], links_saved_at=now)
+    return JsonResponse({"created": created, "links_id": link["id"], "saved_at": now.isoformat()})
+
+
+@links_view
+@require_GET
+def links_tags(request):
+    """Tag autocomplete, from Links."""
+    q = request.GET.get("q", "").strip()[:100]
+    if not q:
+        return JsonResponse({"tags": []})
+    try:
+        return JsonResponse({"tags": links_client.search_tags(q)})
+    except links_client.LinksError as e:
+        return _links_error(e)
 
 
 # --- subscriptions -----------------------------------------------------------

@@ -72,6 +72,13 @@ READER_PAGE_SIZE = 30
 # subscribe to feeds on your own network.
 READER_ALLOW_PRIVATE_ADDRESSES = env_bool("READER_ALLOW_PRIVATE_ADDRESSES", default=False)
 
+# "Save to Links": your Links bookmark site (https://github.com/mvuijlst/links) and an
+# API token made there with `manage.py create_api_token <user> --name reader`. Reader
+# talks to it server-to-server; the token never reaches the browser. With either one
+# unset, the feature doesn't show at all.
+LINKS_URL = os.environ.get("LINKS_URL", "").strip().rstrip("/")
+LINKS_API_TOKEN = os.environ.get("LINKS_API_TOKEN", "").strip()
+
 # ----------------------------------------------------------------------------
 
 INSTALLED_APPS = [
@@ -107,6 +114,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "apps.feeds.context_processors.links",
             ],
         },
     },
