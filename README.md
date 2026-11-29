@@ -28,6 +28,12 @@ timer. One person, one server, all your reading history in one file.
 - Search across every item you've ever fetched.
 - Podcast enclosures get an audio player, and YouTube entries show their thumbnail.
 - Dark theme by default with a light toggle. Works on a phone, with a drawer sidebar.
+- **Save to Links** (optional): send a post to [Links](https://github.com/mvuijlst/links),
+  a bookmark site, with `b` or the button under it. Links suggests a summary and tags,
+  which you can edit before saving: tags already on Links and new ones look different,
+  and typing a tag autocompletes from Links. Saved posts are marked "In Links", and
+  opening one again shows it as it is on Links, to edit. Hidden unless configured
+  (see [Configuration](#configuration)).
 
 **Behaving like Google Reader**
 - Unread items older than 30 days are marked read automatically, so a neglected
@@ -87,6 +93,7 @@ Press `?` in the app for this list.
 | `g` `a` | go to all items | `a` | add a subscription |
 | `g` `s` | go to starred items | `/` | search |
 | `g` `m` | go to manage subscriptions | `?` | help |
+| `b` | save to Links (when set up) | | |
 
 ## Running it locally
 
@@ -166,6 +173,16 @@ Settings come from environment variables, read from `.env` (see `.env.example`).
 | `READER_AUTO_READ_DAYS` | `30` | auto-mark old unread items read (`0` = never) |
 | `READER_KEEP_DAYS` | `180` | prune read, unstarred items older than this (`0` = keep all) |
 | `READER_ALLOW_PRIVATE_ADDRESSES` | `false` | also fetch from private and local addresses, for feeds on your own network |
+| `LINKS_URL` | — | your Links site, e.g. `https://links.yusupov.cloud`, for Save to Links |
+| `LINKS_API_TOKEN` | — | an API token from that Links site (see below) |
+
+Save to Links shows only when both `LINKS_URL` and `LINKS_API_TOKEN` are set. Make the
+token on the Links server with `python manage.py create_api_token <user> --name reader`
+(it's shown once) and put it in Reader's `.env`. Reader calls Links from the server; the
+token never reaches the browser. It sends Links the post's address, title and text (the
+first 20,000 characters), so Links doesn't have to fetch the page again.
+
+![The Save to Links dialog](docs/screenshots/save-to-links.png)
 
 ## Design notes
 
@@ -196,10 +213,11 @@ apps/feeds/
     opml.py             import / export
     feedcheck.py        is a feed still there? (for prune_opml)
     http.py             GET with a size cap, redirect tracking, public addresses only
+    links_client.py     Save to Links: suggest, save and tag search on Links
   management/commands/  fetch_feeds, import_opml, prune_opml
   templates/feeds/      reader shell, stream and item partials, manage page
   tests/
-static/js/reader.js     keyboard, read/star state, counts, scroll-to-read
+static/js/reader.js     keyboard, read/star state, counts, scroll-to-read, Save to Links
 static/js/htmx-*.min.js htmx, served from here rather than a CDN
 static/css/reader.css
 deploy/                 systemd units, nginx vhost, runbook, update script

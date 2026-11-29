@@ -167,6 +167,7 @@
     const body = $('#card-reader-item');
     body.classList.toggle('unread', current.classList.contains('unread'));
     body.classList.toggle('starred', current.classList.contains('starred'));
+    body.classList.toggle('in-links', current.classList.contains('in-links'));
   }
 
   function showInOverlay(item) {
@@ -652,6 +653,405 @@
 
   document.addEventListener('dragend', endDrag);
 
+  // --- save to Links ----------------------------------------------------------
+  // Only when Links is set up (the dialog is in the page then). Reader asks Links,
+  // server-side, for a summary and tags; you edit them here; Save upserts the link
+  // on Links. The item remembers it's in Links (.in-links) and reopening it shows
+  // the link as saved there.
+
+  const links = (() => {
+    const dialog = $('#links-dialog');
+    if (!dialog) return null;
+    const el = (id) => $('#links-' + id);
+    const form = el('form');
+    const titleInput = el('title-input');
+    const summary = el('summary');
+    const chipsBox = el('chips');
+    const tagInput = el('tag-input');
+    const list = el('tag-list');
+    const saveButton = el('save');
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+    saveButton.title = `Save (${isMac ? '⌘' : 'ctrl'}+enter)`;
+
+    let item = null;          // the article being saved
+    let data = null;          // the server's answer: url, existing link…
+    let seq = 0;              // answers to superseded requests are ignored
+    let controller = null;
+    let saving = false;
+    const known = new Map();  // lower-cased name -> name, for tags that exist on Links
+    let options = [];         // autocomplete matches on show
+    let active = -1;          // highlighted match
+    let tagTimer = null;
+    let tagSeq = 0;
+
+    async function call(url, opts = {}) {
+      let response;
+      try {
+        response = await fetch(url, {
+          credentials: 'same-origin',
+          ...opts,
+          headers: { 'X-CSRFToken': $('meta[name="csrf-token"]').content, 'X-Requested-With': 'fetch' },
+        });
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        throw new Error("Can't reach Reader — are you offline?");
+      }
+      if (response.redirected && response.url.includes('/login/')) {
+        window.location.reload();  // session expired
+        throw new Error('signed out');
+      }
+      let body = null;
+      try { body = await response.json(); } catch (e) { /* not JSON */ }
+      if (!response.ok) throw new Error(body?.error || `Reader had a problem (HTTP ${response.status}).`);
+      return body;
+    }
+
+    function show(state) {
+      el('loading').hidden = state !== 'loading';
+      el('error').hidden = state !== 'error';
+      el('body').hidden = state !== 'ready';
+      saveButton.disabled = state !== 'ready';
+    }
+
+    function setInLinks(target, on) {
+      for (const node of [target, ...$$(`#items > .item[data-id="${target.dataset.id}"]`)]) node.classList.toggle('in-links', on);
+      syncOverlay();
+    }
+
+    function itemTitle(target) {
+      const heading = $('.entry-title:not(.entry-time), .row-title, .card-title, .mag-title', target)
+        || (overlayOpen() ? $('#card-reader-item .entry-title') : null);
+      return heading?.textContent.replace(/\s+/g, ' ').trim() || '';
+    }
+
+    function open(target) {
+      if (!target) return;
+      if (!target.dataset.url) { toast('This item has no address to save.'); return; }
+      item = target;
+      const title = itemTitle(target);
+      el('loading-title').textContent = title ? ` for “${title.length > 80 ? title.slice(0, 79) + '…' : title}”` : '';
+      reset();
+      show('loading');
+      if (!dialog.open) dialog.showModal();
+      el('close').focus();
+      load();
+    }
+
+    function reset() {
+      data = null;
+      titleInput.value = '';
+      summary.value = '';
+      el('url').textContent = '';
+      for (const chip of $$('.chip', chipsBox)) chip.remove();
+      tagInput.value = '';
+      closeList();
+      el('suggested').replaceChildren();
+      el('suggested').hidden = true;
+      el('notice').hidden = true;
+      el('source').textContent = '';
+      el('save-error').hidden = true;
+      saveButton.textContent = 'Save';
+    }
+
+    async function load() {
+      const my = ++seq;
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        const answer = await call(`/api/items/${item.dataset.id}/links/suggest/`, { method: 'POST', signal: controller.signal });
+        if (my !== seq) return;
+        fill(answer);
+        show('ready');
+        summary.focus();
+        summary.setSelectionRange(summary.value.length, summary.value.length);
+        summary.scrollTop = 0;
+      } catch (e) {
+        if (my !== seq || e.name === 'AbortError') return;
+        el('error-msg').textContent = e.message;
+        show('error');
+        $('[data-links="retry"]', dialog).focus();
+      }
+    }
+
+    function fill(answer) {
+      data = answer;
+      titleInput.value = answer.title || '';
+      el('url').textContent = answer.url;
+      el('url').title = answer.url;
+      summary.value = answer.summary || '';
+      for (const tag of [...answer.tags, ...answer.suggested_tags]) {
+        if (tag.existing) known.set(tag.name.toLowerCase(), tag.name);
+      }
+      for (const tag of answer.tags) addChip(tag.name, tag.existing);
+      renderSuggested(answer.suggested_tags);
+      if (answer.existing) {
+        const since = answer.existing.created_at ? new Date(answer.existing.created_at) : null;
+        const when = since && !isNaN(since) ? ` since ${since.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : '';
+        el('notice').textContent = `Already in Links${when}. Saving updates it.`;
+        el('notice').hidden = false;
+        saveButton.textContent = 'Update';
+        if (!item.classList.contains('in-links')) setInLinks(item, true);
+      }
+      el('source').textContent = {
+        llm: 'Summary and tags suggested by AI',
+        heuristic: 'Summary and tags picked from the text',
+        links: 'As saved on Links',
+      }[answer.source] || '';
+    }
+
+    // --- tags as chips
+
+    const tagNames = () => $$('.chip', chipsBox).map((chip) => chip.dataset.name);
+    const hasTag = (name) => tagNames().some((n) => n.toLowerCase() === name.toLowerCase());
+
+    function addChip(name, existing) {
+      name = name.replace(/\s+/g, ' ').trim().slice(0, 100);
+      if (!name || hasTag(name)) return;
+      if (existing === undefined) existing = known.has(name.toLowerCase());
+      const chip = document.createElement('span');
+      chip.dataset.name = name;
+      const label = document.createElement('span');
+      label.className = 'chip-name';
+      label.textContent = name;
+      const badge = document.createElement('span');
+      badge.className = 'chip-badge';
+      badge.textContent = 'new';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'chip-x';
+      remove.dataset.links = 'remove-tag';
+      remove.setAttribute('aria-label', `Remove ${name}`);
+      remove.textContent = '×';
+      chip.append(label, badge, remove);
+      markChip(chip, existing);
+      chipsBox.insertBefore(chip, tagInput);
+      $$('button', el('suggested')).find((b) => b.dataset.name.toLowerCase() === name.toLowerCase())?.remove();
+      if (!$('button', el('suggested'))) el('suggested').hidden = true;
+      if (!existing) checkExisting(chip);
+    }
+
+    function markChip(chip, existing) {
+      chip.className = 'chip ' + (existing ? 'chip-existing' : 'chip-new');
+      chip.title = existing ? 'A tag on Links' : 'A new tag: Links creates it when you save';
+    }
+
+    // A tag typed in full may exist on Links all the same: ask, and take Links' spelling.
+    async function checkExisting(chip) {
+      const name = chip.dataset.name;
+      try {
+        const res = await call(`/api/links/tags/?q=${encodeURIComponent(name)}`);
+        const match = res.tags.find((t) => t.name.toLowerCase() === name.toLowerCase());
+        if (!match || !chip.isConnected) return;
+        known.set(match.name.toLowerCase(), match.name);
+        chip.dataset.name = match.name;
+        $('.chip-name', chip).textContent = match.name;
+        markChip(chip, true);
+      } catch (e) { /* stays "new"; Links matches names case-insensitively anyway */ }
+    }
+
+    function renderSuggested(tags) {
+      const box = el('suggested');
+      box.replaceChildren();
+      const fresh = tags.filter((t) => !hasTag(t.name));
+      if (!fresh.length) { box.hidden = true; return; }
+      const label = document.createElement('span');
+      label.textContent = 'Also suggested:';
+      box.append(label);
+      for (const tag of fresh) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'chip-add' + (tag.existing ? '' : ' chip-add-new');
+        button.dataset.links = 'add-suggested';
+        button.dataset.name = tag.name;
+        button.dataset.existing = tag.existing ? '1' : '';
+        button.textContent = '+ ' + tag.name;
+        box.append(button);
+      }
+      box.hidden = false;
+    }
+
+    function commitTyped() {
+      const name = tagInput.value.replace(/,/g, ' ').trim();
+      tagInput.value = '';
+      closeList();
+      if (!name) return;
+      const spelled = known.get(name.toLowerCase());
+      addChip(spelled || name, spelled ? true : undefined);
+    }
+
+    // --- autocomplete
+
+    function closeList() {
+      clearTimeout(tagTimer);
+      tagSeq++;
+      options = [];
+      active = -1;
+      list.hidden = true;
+      list.replaceChildren();
+      tagInput.setAttribute('aria-expanded', 'false');
+      tagInput.removeAttribute('aria-activedescendant');
+    }
+
+    function renderList() {
+      list.replaceChildren(...options.map((tag, i) => {
+        const li = document.createElement('li');
+        li.className = 'tag-opt';
+        li.id = `links-opt-${i}`;
+        li.setAttribute('role', 'option');
+        li.setAttribute('aria-selected', String(i === active));
+        li.dataset.index = i;
+        const name = document.createElement('span');
+        name.textContent = tag.name;
+        const count = document.createElement('span');
+        count.className = 'tag-opt-n';
+        count.textContent = tag.count || '';
+        li.append(name, count);
+        return li;
+      }));
+      const wasHidden = list.hidden;
+      list.hidden = !options.length;
+      if (wasHidden && !list.hidden) list.scrollIntoView({ block: 'nearest' });
+      tagInput.setAttribute('aria-expanded', String(!!options.length));
+      if (active >= 0) {
+        tagInput.setAttribute('aria-activedescendant', `links-opt-${active}`);
+        $(`#links-opt-${active}`)?.scrollIntoView({ block: 'nearest' });
+      } else {
+        tagInput.removeAttribute('aria-activedescendant');
+      }
+    }
+
+    async function searchTags(q) {
+      const my = ++tagSeq;
+      let res;
+      try { res = await call(`/api/links/tags/?q=${encodeURIComponent(q)}`); } catch (e) { return; }
+      if (my !== tagSeq || tagInput.value.trim() !== q) return;
+      for (const tag of res.tags) known.set(tag.name.toLowerCase(), tag.name);
+      options = res.tags.filter((t) => !hasTag(t.name)).slice(0, 8);
+      active = -1;
+      renderList();
+    }
+
+    function pick(index) {
+      const tag = options[index];
+      if (!tag) return;
+      tagInput.value = '';
+      closeList();
+      addChip(tag.name, true);
+      tagInput.focus();
+    }
+
+    tagInput.addEventListener('input', () => {
+      if (tagInput.value.includes(',')) {  // pasted "a, b, c"
+        const parts = tagInput.value.split(',');
+        tagInput.value = parts.pop().trimStart();
+        for (const part of parts) {
+          const spelled = known.get(part.trim().toLowerCase());
+          addChip(spelled || part, spelled ? true : undefined);
+        }
+      }
+      clearTimeout(tagTimer);
+      const q = tagInput.value.trim();
+      if (!q) { closeList(); return; }
+      tagTimer = setTimeout(() => searchTags(q), 150);
+    });
+
+    tagInput.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      const listOpen = !list.hidden;
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && listOpen) {
+        e.preventDefault();
+        const n = options.length;
+        active = e.key === 'ArrowDown' ? (active + 1) % n : (active <= 0 ? n - 1 : active - 1);
+        renderList();
+      } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        if (listOpen && active >= 0) pick(active); else commitTyped();
+      } else if (e.key === ',') {
+        e.preventDefault();
+        commitTyped();
+      } else if (e.key === 'Backspace' && !tagInput.value) {
+        const chips = $$('.chip', chipsBox);
+        chips[chips.length - 1]?.remove();
+      } else if (e.key === 'Escape' && listOpen) {
+        e.preventDefault();  // close the list, not the dialog
+        e.stopPropagation();
+        closeList();
+      }
+    });
+
+    tagInput.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== tagInput) closeList(); }, 120));
+    list.addEventListener('mousedown', (e) => e.preventDefault());  // keep focus in the input
+    list.addEventListener('click', (e) => {
+      const option = e.target.closest('.tag-opt');
+      if (option) pick(+option.dataset.index);
+    });
+    chipsBox.addEventListener('click', (e) => { if (e.target === chipsBox) tagInput.focus(); });
+
+    // --- saving
+
+    async function save() {
+      if (saving || !data || !dialog.open) return;
+      commitTyped();
+      const body = new URLSearchParams();
+      body.set('url', data.url);
+      body.set('title', titleInput.value.trim());
+      body.set('description', summary.value.trim());
+      for (const name of tagNames()) body.append('tags', name);
+      saving = true;
+      saveButton.disabled = true;
+      const label = saveButton.textContent;
+      saveButton.textContent = 'Saving…';
+      el('save-error').hidden = true;
+      const target = item;
+      try {
+        const res = await call(`/api/items/${target.dataset.id}/links/`, { method: 'POST', body });
+        setInLinks(target, true);
+        dialog.close();
+        toast(res.created ? 'Saved to Links.' : 'Updated on Links.');
+      } catch (e) {
+        el('save-error').textContent = e.message;
+        el('save-error').hidden = false;
+      } finally {
+        saving = false;
+        saveButton.disabled = !data;
+        saveButton.textContent = label;
+      }
+    }
+
+    form.addEventListener('submit', (e) => { e.preventDefault(); save(); });
+
+    dialog.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); return; }
+      if (e.key === 'Enter' && e.target === titleInput) { e.preventDefault(); summary.focus(); }  // not a stray save
+    });
+
+    dialog.addEventListener('click', (e) => {
+      const action = e.target.closest('[data-links]')?.dataset.links;
+      if (action === 'close') dialog.close();
+      else if (action === 'retry') { show('loading'); el('close').focus(); load(); }
+      else if (action === 'remove-tag') { e.target.closest('.chip')?.remove(); tagInput.focus(); }
+      else if (action === 'add-suggested') {
+        const button = e.target.closest('button');
+        addChip(button.dataset.name, button.dataset.existing === '1');
+        tagInput.focus();
+      }
+    });
+
+    // The backdrop closes it, unless a press that started inside (selecting text) ends there.
+    let pressedOnBackdrop = false;
+    dialog.addEventListener('mousedown', (e) => { pressedOnBackdrop = e.target === dialog; });
+    dialog.addEventListener('click', (e) => { if (e.target === dialog && pressedOnBackdrop) dialog.close(); });
+
+    dialog.addEventListener('close', () => {
+      seq++;
+      controller?.abort();
+      closeList();
+      item = null;
+    });
+
+    return { open, isOpen: () => dialog.open };
+  })();
+
   // --- help -----------------------------------------------------------------
 
   function toggleHelp() {
@@ -675,6 +1075,7 @@
       case 'star': e.preventDefault(); e.stopPropagation(); toggleStar(item); return;
       case 'disregard': e.preventDefault(); e.stopPropagation(); disregard(item); return;
       case 'read': toggleRead(item); return;
+      case 'links': e.preventDefault(); links?.open(item); return;
       case 'toggle': toggleOpen(item); return;
       case 'open-original': openedOriginal(item); return;  // let the link open
       case 'view': setPrefs({ view_mode: control.dataset.value }); return;
@@ -709,6 +1110,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (links?.isOpen()) return;  // the Save to Links dialog handles its own keys
     const target = e.target;
     if (target.closest('input, textarea, select, [contenteditable="true"]')) {
       if (e.key === 'Escape') target.blur();
@@ -740,6 +1142,7 @@
       case 's': toggleStar(current); break;
       case 'm': toggleRead(current); break;
       case 'v': openOriginal(current); break;
+      case 'b': if (!links) return; links.open(current); break;
       case 'A': markAllRead(); break;
       case 'r': reload(); break;
       case 'u': document.body.classList.toggle('fullscreen'); break;

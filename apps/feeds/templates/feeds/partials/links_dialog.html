@@ -1,0 +1,57 @@
+{# Save to Links (b): reader.js fills this from /api/items/<id>/links/suggest/ and saves through /api/items/<id>/links/. #}
+<dialog class="links-dialog" id="links-dialog" aria-labelledby="links-heading">
+  <form class="links-form" id="links-form" novalidate>
+    <div class="links-head">
+      <h2 id="links-heading"><svg class="ico"><use href="#i-bookmark"/></svg>Save to Links</h2>
+      <button class="icon-btn" type="button" data-links="close" id="links-close" title="Close (esc)" aria-label="Close"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+
+    <div class="links-main">
+      <div class="links-loading" id="links-loading" role="status">
+        <span class="spinner" aria-hidden="true"></span>
+        <p>Asking Links for a summary and tags<span class="links-loading-title" id="links-loading-title"></span>…</p>
+      </div>
+
+      <div class="links-error" id="links-error" role="alert" hidden>
+        <p id="links-error-msg"></p>
+        <button class="btn btn-outline btn-sm" type="button" data-links="retry"><svg class="ico"><use href="#i-refresh"/></svg>Try again</button>
+      </div>
+
+      <div class="links-body" id="links-body" hidden>
+        <p class="links-notice" id="links-notice" hidden></p>
+        <div class="links-field">
+          <label for="links-title-input">Title</label>
+          <input type="text" id="links-title-input" maxlength="500" autocomplete="off">
+          <p class="links-url" id="links-url"></p>
+        </div>
+        <div class="links-field">
+          <label for="links-summary">Summary</label>
+          <textarea id="links-summary" rows="4"></textarea>
+        </div>
+        <div class="links-field links-tags">
+          <label for="links-tag-input" id="links-tags-label">Tags</label>
+          <div class="chips-wrap">
+            <div class="chips" id="links-chips">
+              <input type="text" id="links-tag-input" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                     aria-controls="links-tag-list" aria-describedby="links-tags-hint" placeholder="Add a tag" autocomplete="off" maxlength="100">
+            </div>
+            <ul class="tag-list" id="links-tag-list" role="listbox" aria-label="Tags on Links" hidden></ul>
+          </div>
+          <div class="links-suggested" id="links-suggested" hidden></div>
+          <p class="links-tags-hint" id="links-tags-hint">
+            <span class="legend legend-existing">on Links</span>
+            <span class="legend legend-new">new tag</span>
+            <span class="hide-sm">Enter or comma adds, backspace removes</span>
+          </p>
+        </div>
+        <p class="links-save-error" id="links-save-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <div class="links-foot">
+      <span class="links-source" id="links-source"></span>
+      <button class="btn btn-outline" type="button" data-links="close">Cancel</button>
+      <button class="btn btn-primary" type="submit" id="links-save" title="Save (ctrl+enter)" disabled>Save</button>
+    </div>
+  </form>
+</dialog>

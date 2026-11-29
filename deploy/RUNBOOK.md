@@ -51,6 +51,31 @@ venv/bin/python manage.py fetch_feeds
 
 (Or upload it on the Manage page after logging in.)
 
+**Optional: Save to Links.** To send posts to your Links bookmark site (`b` in the
+reader), make an API token on the Links server, as the user that runs Links:
+
+```bash
+cd /path/to/links              # the Links checkout, with its venv
+.venv/bin/python manage.py create_api_token <your-links-username> --name reader
+```
+
+It prints the token once. Put it, with Links' address, in Reader's `.env`:
+
+```bash
+LINKS_URL=https://links.yusupov.cloud
+LINKS_API_TOKEN=lnk_…
+```
+
+When Reader is already running, reload it so it reads `.env` again:
+
+```bash
+kill -HUP "$(cat /run/reader/gunicorn.pid)"     # graceful reload, as deploy/update.sh does
+```
+
+Leave either one empty and the feature doesn't show. If the dialog says Links didn't
+accept the token, make a new one the same way and replace it. Links must be on its
+https address: Reader doesn't follow redirects to it, so `http://` won't work.
+
 ## 3. Services, timer, nginx, TLS
 
 ```bash

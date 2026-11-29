@@ -47,5 +47,6 @@
   </div>
 </dialog>
 {% include "feeds/partials/help.html" %}
+{% if links_enabled %}{% include "feeds/partials/links_dialog.html" %}{% endif %}
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/reader.js' %}"></script>{% endblock %}
