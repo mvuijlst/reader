@@ -176,9 +176,12 @@
     const body = $('#card-reader-item');
     body.replaceChildren(tpl.content.cloneNode(true));
     htmx.process(body);
-    $('#card-reader-scroll').scrollTop = 0;
+    // Show first, then go to the top: a closed dialog has no layout, so it ignores
+    // scrollTop and reopens at the last article's scroll position.
     if (!overlayOpen()) overlay.showModal();
-    $('#card-reader-scroll').focus({ preventScroll: true });
+    const pane = $('#card-reader-scroll');
+    pane.scrollTop = 0;
+    pane.focus({ preventScroll: true });
     syncOverlay();
   }
 
