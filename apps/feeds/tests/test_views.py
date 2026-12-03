@@ -58,6 +58,14 @@ class ReaderViewTests(TestCase):
         self.assertContains(response, 'id="stream"')
         self.assertEqual(response["Content-Security-Policy"].split(";")[0], "default-src 'self'")
 
+    def test_pages_vary_on_htmx_headers(self):
+        # The same URL is a full page or just the main pane: caches must keep
+        # them apart, or a restored app shows the pane without its CSS.
+        for headers in ({}, {"HTTP_HX_REQUEST": "true", "HTTP_HX_TARGET": "main"}):
+            response = self.client.get(reverse("feeds:all"), **headers)
+            vary = {v.strip().lower() for v in response["Vary"].split(",")}
+            self.assertLessEqual({"hx-request", "hx-target"}, vary, headers)
+
     def test_cursor_pagination_survives_reading(self):
         first = self.client.get(reverse("feeds:feed", args=[self.feed.pk]))
         page1 = [i.pk for i in first.context["items"]]
