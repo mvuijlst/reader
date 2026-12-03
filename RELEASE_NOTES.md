@@ -7,6 +7,12 @@ append every fix to the running list at the bottom.
 ## 2026-12-03
 
 ### Fixed
+- Reader sometimes opened without any styling: a bare title, huge grey
+  buttons and no sidebar. The browser had kept the last stream you opened
+  in the sidebar as just the stream, without the rest of the page, and
+  showed that when the app was opened again. Pages now tell the browser
+  to keep the two apart. If it still happens once after this update,
+  reload; it shouldn't come back. (`f314fb9`)
 - In magazine and card view, clicking a story sometimes opened the article
   part way down instead of at the top. It kept the scroll position of the
   last article you had scrolled down in and closed. (`07ae458`)
@@ -192,3 +198,4 @@ append every fix to the running list at the bottom.
 | 2026-11-27 | Feeds, redirects and icon links could make the server fetch from itself, its network or the metadata service | `bb8976f` |
 | 2026-11-27 | No limit on password guesses at the sign-in pages | `bb8976f` |
 | 2026-12-03 | Articles in magazine and card view sometimes opened scrolled down, where the previous one was left | `07ae458` |
+| 2026-12-03 | App sometimes started without its styling (a cached stream pane shown as the page) | `f314fb9` |
