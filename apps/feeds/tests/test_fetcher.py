@@ -1,4 +1,6 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
+from unittest import mock
 
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -10,11 +12,17 @@ from apps.feeds.services.sanitize import clean_html, first_image
 from .helpers import HTML_FORMAT_VARIANTS, HTML_WITH_FEEDS, PNG, RSS, fake_web, response
 
 FEED_URL = "https://example.com/feed.xml"
+# A week after the test feed's newest post (3 Nov 2026), so its two recent posts
+# stay inside READER_AUTO_READ_DAYS however late the tests run.
+NOW = datetime(2026, 11, 10, 12, tzinfo=dt_timezone.utc)
 
 
 @override_settings(READER_AUTO_READ_DAYS=30, READER_KEEP_DAYS=180)
 class FetchTests(TestCase):
     def setUp(self):
+        clock = mock.patch("django.utils.timezone.now", return_value=NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.feed = Feed.objects.create(url=FEED_URL)
 
     def routes(self, **extra):
